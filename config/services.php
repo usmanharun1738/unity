@@ -35,4 +35,8 @@ return [
         ],
     ],
 
+    'oneroster' => [
+        'token' => env('ONEROSTER_API_TOKEN'),
+    ],
+
 ];

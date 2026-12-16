@@ -3,6 +3,9 @@
 use App\Enums\RoleName;
 use App\Http\Controllers\AssignmentSubmissionDownloadController;
 use App\Http\Controllers\CourseMaterialDownloadController;
+use App\Http\Controllers\Lti\LtiAgsController;
+use App\Http\Controllers\Lti\LtiNrpsController;
+use App\Http\Controllers\Lti\LtiOidcController;
 use App\Livewire\Pages\Calendar\Index;
 use App\Livewire\Pages\Students\Directory as StudentsDirectory;
 use App\Livewire\Pages\Students\MyClasses as MyClassStudents;
@@ -80,7 +83,7 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::livewire('classes/{course}/home', 'pages::courses.home')->name('courses.home');
     Route::livewire('classes/browse', 'pages::courses.browse')->name('courses.browse');
     Route::livewire('calendar', Index::class)->name('calendar.index');
-    Route::livewire('calendar', \App\Livewire\Pages\Calendar\Index::class)->name('calendar.index');
+    Route::livewire('calendar', Index::class)->name('calendar.index');
     Route::livewire('quizzes', 'pages::quizzes.index')->name('quizzes.index');
     Route::get('classes/{course}/materials/{material}/download', CourseMaterialDownloadController::class)
         ->name('courses.materials.download');
@@ -118,3 +121,31 @@ Route::middleware(['auth', 'verified'])
     });
 
 require __DIR__.'/settings.php';
+
+// 1EdTech LTI 1.3 Advantage Platform Endpoints
+Route::get('.well-known/jwks.json', [LtiOidcController::class, 'jwks'])->name('lti.jwks');
+
+Route::prefix('lti')->name('lti.')->group(function (): void {
+    Route::match(['get', 'post'], 'login', [LtiOidcController::class, 'initiateLogin'])->name('oidc.login');
+    Route::post('authorize', [LtiOidcController::class, 'authorizeLaunch'])->name('launch');
+    Route::post('token', [LtiOidcController::class, 'issueServiceToken'])->name('oauth.token');
+
+    Route::prefix('courses/{course}')->group(function (): void {
+        Route::get('lineitems', [LtiAgsController::class, 'index'])
+            ->middleware('lti.service:https://purl.imsglobal.org/spec/lti-ags/scope/lineitem')
+            ->name('ags.lineitems.index');
+        Route::post('lineitems', [LtiAgsController::class, 'store'])
+            ->middleware('lti.service:https://purl.imsglobal.org/spec/lti-ags/scope/lineitem')
+            ->name('ags.lineitems.store');
+        Route::post('lineitems/{lineItem}/scores', [LtiAgsController::class, 'storeScore'])
+            ->middleware('lti.service:https://purl.imsglobal.org/spec/lti-ags/scope/score')
+            ->name('ags.scores.store');
+        Route::get('lineitems/{lineItem}/results', [LtiAgsController::class, 'results'])
+            ->middleware('lti.service:https://purl.imsglobal.org/spec/lti-ags/scope/result.readonly')
+            ->name('ags.results.index');
+
+        Route::get('memberships', [LtiNrpsController::class, 'memberships'])
+            ->middleware('lti.service:https://purl.imsglobal.org/spec/lti-nrps/scope/contextmembership.readonly')
+            ->name('nrps.memberships');
+    });
+});

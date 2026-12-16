@@ -36,9 +36,11 @@ new #[Title('Course Home')] class extends Component
 
     public Course $course;
 
+    public string $activeTab = 'overview';
+
     public string $syllabus_content = '';
 
-    public bool $is_syllabus_collapsed = true;
+    public bool $is_syllabus_collapsed = false;
 
     public string $module_title = '';
 
@@ -127,6 +129,63 @@ new #[Title('Course Home')] class extends Component
 
     /** @var array<int, string> */
     public array $studentAttendanceStatus = [];
+
+    public function setTab(string $tab): void
+    {
+        $allowed = ['overview', 'modules', 'assignments', 'quizzes', 'enrollments', 'attendance'];
+        if (! in_array($tab, $allowed, true)) {
+            return;
+        }
+
+        $this->activeTab = $tab;
+
+        match ($tab) {
+            'overview' => $this->is_syllabus_collapsed = false,
+            'modules' => $this->is_modules_collapsed = false,
+            'assignments' => $this->is_assignments_collapsed = false,
+            'quizzes' => $this->is_quizzes_collapsed = false,
+            'enrollments' => $this->is_enrollment_management_collapsed = false,
+            'attendance' => (function (): void {
+                $this->is_attendance_collapsed = false;
+                if (empty($this->studentAttendanceStatus)) {
+                    $this->loadAttendanceForDate();
+                }
+            })(),
+        };
+    }
+
+    /**
+     * @return array{percent: int, completed: int, total: int, nextAssignment: ?Assignment}
+     */
+    #[Computed]
+    public function courseProgress(): array
+    {
+        $assignments = $this->assignments;
+        $quizzes = $this->quizzes;
+        $total = $assignments->count() + $quizzes->count();
+
+        $completedAssignments = $this->myAssignmentSubmissions->count();
+        $completedQuizzes = QuizResponse::query()
+            ->where('user_id', auth()->id())
+            ->whereIn('quiz_id', $quizzes->pluck('id'))
+            ->distinct('quiz_id')
+            ->count('quiz_id');
+
+        $completed = $completedAssignments + $completedQuizzes;
+        $percent = $total > 0 ? min(100, (int) round(($completed / $total) * 100)) : 0;
+
+        $nextAssignment = $assignments
+            ->filter(fn (Assignment $a): bool => $a->due_date !== null && $a->due_date->isFuture())
+            ->sortBy('due_date')
+            ->first();
+
+        return [
+            'percent' => $percent,
+            'completed' => $completed,
+            'total' => $total,
+            'nextAssignment' => $nextAssignment,
+        ];
+    }
 
     public function mount(Course $course): void
     {
@@ -1109,15 +1168,92 @@ new #[Title('Course Home')] class extends Component
 
     @include('pages.courses.partials.header')
 
-    @include('pages.courses.partials.overview')
+    <!-- Segmented Pill Tab Navigation -->
+    <div class="flex flex-wrap items-center gap-2 border-b border-slate-200/80 pb-3 dark:border-slate-800">
+        <button
+            type="button"
+            wire:click="setTab('overview')"
+            class="inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition {{ $activeTab === 'overview' ? 'bg-slate-900 text-white shadow-xs dark:bg-amber-500 dark:text-slate-950' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/70 dark:hover:text-slate-100' }}"
+        >
+            <flux:icon.book-open class="size-4" />
+            <span>{{ __('Syllabus & Overview') }}</span>
+        </button>
 
-    <div class="space-y-4">
-        @include('pages.courses.partials.syllabus')
-        @include('pages.courses.partials.modules')
-        @include('pages.courses.partials.assignments')
-        @include('pages.courses.partials.quizzes')
-        @include('pages.courses.partials.enrollments')
-        @include('pages.courses.partials.attendance')
+        <button
+            type="button"
+            wire:click="setTab('modules')"
+            class="inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition {{ $activeTab === 'modules' ? 'bg-slate-900 text-white shadow-xs dark:bg-amber-500 dark:text-slate-950' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/70 dark:hover:text-slate-100' }}"
+        >
+            <flux:icon.folder-open class="size-4" />
+            <span>{{ __('Modules & Learning Materials') }}</span>
+            <span class="rounded-full px-1.5 py-0.5 font-mono text-[10px] font-bold {{ $activeTab === 'modules' ? 'bg-white/20 text-white dark:bg-slate-950/20 dark:text-slate-950' : 'bg-amber-500/15 text-amber-700 dark:text-amber-400' }}">
+                {{ $this->modules->count() }}
+            </span>
+        </button>
+
+        <button
+            type="button"
+            wire:click="setTab('assignments')"
+            class="inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition {{ $activeTab === 'assignments' ? 'bg-slate-900 text-white shadow-xs dark:bg-amber-500 dark:text-slate-950' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/70 dark:hover:text-slate-100' }}"
+        >
+            <flux:icon.document-text class="size-4" />
+            <span>{{ __('Assignments') }}</span>
+            <span class="rounded-full px-1.5 py-0.5 font-mono text-[10px] font-bold {{ $activeTab === 'assignments' ? 'bg-white/20 text-white dark:bg-slate-950/20 dark:text-slate-950' : 'bg-amber-500/15 text-amber-700 dark:text-amber-400' }}">
+                {{ $this->assignments->count() }}
+            </span>
+        </button>
+
+        <button
+            type="button"
+            wire:click="setTab('quizzes')"
+            class="inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition {{ $activeTab === 'quizzes' ? 'bg-slate-900 text-white shadow-xs dark:bg-amber-500 dark:text-slate-950' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/70 dark:hover:text-slate-100' }}"
+        >
+            <flux:icon.clipboard-document-check class="size-4" />
+            <span>{{ __('Quizzes & Exams') }}</span>
+            <span class="rounded-full px-1.5 py-0.5 font-mono text-[10px] font-bold {{ $activeTab === 'quizzes' ? 'bg-white/20 text-white dark:bg-slate-950/20 dark:text-slate-950' : 'bg-amber-500/15 text-amber-700 dark:text-amber-400' }}">
+                {{ $this->quizzes->count() }}
+            </span>
+        </button>
+
+        @if ($this->canManageCourse)
+            <button
+                type="button"
+                wire:click="setTab('enrollments')"
+                class="inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition {{ $activeTab === 'enrollments' ? 'bg-slate-900 text-white shadow-xs dark:bg-amber-500 dark:text-slate-950' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/70 dark:hover:text-slate-100' }}"
+            >
+                <flux:icon.users class="size-4" />
+                <span>{{ __('Roster') }}</span>
+                <span class="rounded-full px-1.5 py-0.5 font-mono text-[10px] font-bold {{ $activeTab === 'enrollments' ? 'bg-white/20 text-white dark:bg-slate-950/20 dark:text-slate-950' : 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300' }}">
+                    {{ $this->enrolledStudents->count() }}
+                </span>
+            </button>
+
+            <button
+                type="button"
+                wire:click="setTab('attendance')"
+                class="inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition {{ $activeTab === 'attendance' ? 'bg-slate-900 text-white shadow-xs dark:bg-amber-500 dark:text-slate-950' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/70 dark:hover:text-slate-100' }}"
+            >
+                <flux:icon.calendar-days class="size-4" />
+                <span>{{ __('Attendance') }}</span>
+            </button>
+        @endif
+    </div>
+
+    <!-- Active Tab Panel -->
+    <div>
+        @if ($activeTab === 'overview')
+            @include('pages.courses.partials.overview')
+        @elseif ($activeTab === 'modules')
+            @include('pages.courses.partials.modules')
+        @elseif ($activeTab === 'assignments')
+            @include('pages.courses.partials.assignments')
+        @elseif ($activeTab === 'quizzes')
+            @include('pages.courses.partials.quizzes')
+        @elseif ($activeTab === 'enrollments')
+            @include('pages.courses.partials.enrollments')
+        @elseif ($activeTab === 'attendance')
+            @include('pages.courses.partials.attendance')
+        @endif
     </div>
 </div>
 
