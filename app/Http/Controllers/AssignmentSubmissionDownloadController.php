@@ -33,6 +33,10 @@ class AssignmentSubmissionDownloadController extends Controller
         $assignmentTitle = str_replace(' ', '_', $submission->assignment->title);
         $downloadFilename = "{$studentName}_{$assignmentTitle}_submission.{$extension}";
 
-        return $storage->downloadResponse($submission->file_path, $downloadFilename);
+        return $storage->downloadResponse(
+            $submission->file_path,
+            $downloadFilename,
+            inline: $request->boolean('inline'),
+        );
     }
 }

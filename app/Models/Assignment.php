@@ -32,4 +32,12 @@ class Assignment extends Model
     {
         return $this->hasMany(AssignmentSubmission::class);
     }
+
+    /**
+     * @return HasMany<RubricCriterion, Assignment>
+     */
+    public function rubricCriteria(): HasMany
+    {
+        return $this->hasMany(RubricCriterion::class)->orderBy('display_order')->orderBy('id');
+    }
 }

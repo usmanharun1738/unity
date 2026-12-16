@@ -14,6 +14,8 @@ use App\Models\CourseModule;
 use App\Models\Enrollment;
 use App\Models\Grade;
 use App\Models\QuizResponse;
+use App\Models\RubricCriterion;
+use App\Models\SubmissionRubricScore;
 use App\Models\User;
 use App\Services\Grading\GradeCalculatorService;
 use App\Services\Storage\AcademicStorageService;
@@ -85,6 +87,31 @@ new #[Title('Course Home')] class extends Component
 
     /** @var array<int, string|null> */
     public array $submissionFeedbacks = [];
+
+    public ?int $rubric_assignment_id = null;
+
+    public string $rubric_criterion_title = '';
+
+    public string $rubric_criterion_description = '';
+
+    public string $rubric_criterion_max_points = '25';
+
+    /** @var array<int, array<int, string|int|float|null>> */
+    public array $submissionRubricPoints = [];
+
+    /** @var array<int, array<int, string|null>> */
+    public array $submissionRubricComments = [];
+
+    public ?int $annotatingSubmissionId = null;
+
+    public string $annotatingSubmissionUrl = '';
+
+    public string $annotatingSubmissionTitle = '';
+
+    public bool $annotatingSubmissionIsPdf = false;
+
+    /** @var array<int, array<string, mixed>> */
+    public array $annotatingAnnotations = [];
 
     /** @var mixed */
     public $submission_file = null;
@@ -199,7 +226,7 @@ new #[Title('Course Home')] class extends Component
     public function assignments()
     {
         return $this->course->assignments()
-            ->with(['submissions.student'])
+            ->with(['rubricCriteria', 'submissions.student', 'submissions.rubricScores'])
             ->withCount('submissions')
             ->orderBy('due_date')
             ->get();
@@ -211,6 +238,7 @@ new #[Title('Course Home')] class extends Component
         return AssignmentSubmission::query()
             ->where('user_id', auth()->id())
             ->whereHas('assignment', fn ($query) => $query->where('course_id', $this->course->id))
+            ->with('rubricScores.criterion')
             ->get()
             ->keyBy('assignment_id');
     }
@@ -416,7 +444,97 @@ new #[Title('Course Home')] class extends Component
         $this->successToast(__('Assignment submitted successfully.'));
     }
 
-    public function gradeAssignmentSubmission(int $submissionId): void
+    public function openRubricBuilder(int $assignmentId): void
+    {
+        $assignment = Assignment::query()
+            ->where('course_id', $this->course->id)
+            ->findOrFail($assignmentId);
+
+        Gate::authorize('update', $assignment);
+        $this->ensureCanManageAssignments();
+
+        $this->rubric_assignment_id = $assignment->id;
+        $this->reset(['rubric_criterion_title', 'rubric_criterion_description']);
+        $this->rubric_criterion_max_points = '25';
+    }
+
+    public function addRubricCriterion(): void
+    {
+        $assignment = Assignment::query()
+            ->where('course_id', $this->course->id)
+            ->findOrFail((int) $this->rubric_assignment_id);
+
+        Gate::authorize('update', $assignment);
+        $this->ensureCanManageAssignments();
+
+        $validated = $this->validate([
+            'rubric_criterion_title' => ['required', 'string', 'max:150'],
+            'rubric_criterion_description' => ['nullable', 'string', 'max:500'],
+            'rubric_criterion_max_points' => ['required', 'numeric', 'min:0.5', 'max:999.99'],
+        ]);
+
+        $nextOrder = ((int) $assignment->rubricCriteria()->max('display_order')) + 1;
+
+        RubricCriterion::query()->create([
+            'assignment_id' => $assignment->id,
+            'title' => $validated['rubric_criterion_title'],
+            'description' => $validated['rubric_criterion_description'] !== '' ? $validated['rubric_criterion_description'] : null,
+            'max_points' => round((float) $validated['rubric_criterion_max_points'], 2),
+            'display_order' => $nextOrder,
+        ]);
+
+        $this->reset(['rubric_criterion_title', 'rubric_criterion_description']);
+        $this->rubric_criterion_max_points = '25';
+        unset($this->assignments);
+        $this->successToast(__('Rubric criterion added.'));
+    }
+
+    public function deleteRubricCriterion(int $criterionId): void
+    {
+        $criterion = RubricCriterion::query()
+            ->whereHas('assignment', fn ($query) => $query->where('course_id', $this->course->id))
+            ->with('assignment')
+            ->findOrFail($criterionId);
+
+        Gate::authorize('update', $criterion->assignment);
+        $this->ensureCanManageAssignments();
+
+        $criterion->delete();
+        unset($this->assignments);
+        $this->successToast(__('Rubric criterion removed.'));
+    }
+
+    public function openSubmissionAnnotator(int $submissionId): void
+    {
+        $submission = AssignmentSubmission::query()
+            ->whereHas('assignment', fn ($query) => $query->where('course_id', $this->course->id))
+            ->with(['assignment', 'student'])
+            ->findOrFail($submissionId);
+
+        Gate::authorize('view', $this->course);
+        $isAuthor = $submission->user_id === auth()->id();
+        $canManage = auth()->user()->can('update', $submission->assignment);
+        abort_unless($isAuthor || $canManage, 403);
+
+        $extension = strtolower((string) pathinfo((string) $submission->file_path, PATHINFO_EXTENSION));
+
+        $this->annotatingSubmissionId = $submission->id;
+        $this->annotatingSubmissionTitle = ($submission->student?->name ?? __('Student')).' — '.$submission->assignment->title;
+        $this->annotatingSubmissionIsPdf = $extension === 'pdf';
+        $this->annotatingSubmissionUrl = route('courses.assignments.submissions.download', [
+            'course' => $this->course->id,
+            'submission' => $submission->id,
+            'inline' => 1,
+        ]);
+        $this->annotatingAnnotations = $submission->annotations ?? [];
+
+        $this->dispatch('open-pdf-annotator', url: $this->annotatingSubmissionUrl, isPdf: $this->annotatingSubmissionIsPdf, annotations: $this->annotatingAnnotations);
+    }
+
+    /**
+     * @param  array<int, array<string, mixed>>  $annotations
+     */
+    public function saveSubmissionAnnotations(int $submissionId, array $annotations): void
     {
         $submission = AssignmentSubmission::query()
             ->whereHas('assignment', fn ($query) => $query->where('course_id', $this->course->id))
@@ -426,20 +544,107 @@ new #[Title('Course Home')] class extends Component
         Gate::authorize('update', $submission->assignment);
         $this->ensureCanManageAssignments();
 
-        $scoreInput = $this->submissionScores[$submissionId] ?? $submission->score;
+        $sanitized = collect($annotations)
+            ->take(100)
+            ->map(fn (array $pin): array => [
+                'id' => (string) ($pin['id'] ?? uniqid('pin_', true)),
+                'page' => max(1, (int) ($pin['page'] ?? 1)),
+                'x' => max(0.0, min(100.0, round((float) ($pin['x'] ?? 0), 2))),
+                'y' => max(0.0, min(100.0, round((float) ($pin['y'] ?? 0), 2))),
+                'comment' => mb_substr(trim((string) ($pin['comment'] ?? '')), 0, 500),
+                'author' => auth()->user()->name,
+                'created_at' => (string) ($pin['created_at'] ?? now()->toIso8601String()),
+            ])
+            ->filter(fn (array $pin): bool => $pin['comment'] !== '')
+            ->values()
+            ->all();
+
+        $submission->update(['annotations' => $sanitized]);
+        $this->annotatingAnnotations = $sanitized;
+        unset($this->assignments);
+        $this->successToast(__('Document annotations saved.'));
+    }
+
+    public function gradeAssignmentSubmission(int $submissionId): void
+    {
+        $submission = AssignmentSubmission::query()
+            ->whereHas('assignment', fn ($query) => $query->where('course_id', $this->course->id))
+            ->with(['assignment.rubricCriteria', 'rubricScores'])
+            ->findOrFail($submissionId);
+
+        Gate::authorize('update', $submission->assignment);
+        $this->ensureCanManageAssignments();
+
+        $criteria = $submission->assignment->rubricCriteria;
         $feedbackInput = $this->submissionFeedbacks[$submissionId] ?? $submission->feedback;
 
-        $validated = validator([
-            'score' => $scoreInput,
-            'feedback' => $feedbackInput,
-        ], [
-            'score' => ['required', 'numeric', 'min:0', 'max:'.$submission->assignment->max_score],
-            'feedback' => ['nullable', 'string', 'max:4000'],
-        ])->validate();
+        if ($criteria->isNotEmpty()) {
+            $rubricRules = [];
+            $rubricData = [];
 
-        DB::transaction(function () use ($submission, $validated, $submissionId): void {
+            foreach ($criteria as $criterion) {
+                $existingScore = $submission->rubricScores->firstWhere('rubric_criterion_id', $criterion->id);
+                $points = $this->submissionRubricPoints[$submissionId][$criterion->id]
+                    ?? $existingScore?->points_awarded
+                    ?? 0;
+                $comment = $this->submissionRubricComments[$submissionId][$criterion->id]
+                    ?? $existingScore?->comment
+                    ?? '';
+
+                $rubricData['c_'.$criterion->id] = $points;
+                $rubricRules['c_'.$criterion->id] = ['required', 'numeric', 'min:0', 'max:'.$criterion->max_points];
+                $rubricData['cm_'.$criterion->id] = $comment;
+                $rubricRules['cm_'.$criterion->id] = ['nullable', 'string', 'max:500'];
+            }
+
+            $rubricData['feedback'] = $feedbackInput;
+            $rubricRules['feedback'] = ['nullable', 'string', 'max:4000'];
+
+            $validated = validator($rubricData, $rubricRules)->validate();
+
+            $computedTotal = 0.0;
+            foreach ($criteria as $criterion) {
+                $computedTotal += round((float) $validated['c_'.$criterion->id], 2);
+            }
+            $finalScore = min((float) $submission->assignment->max_score, round($computedTotal, 2));
+        } else {
+            $scoreInput = $this->submissionScores[$submissionId] ?? $submission->score;
+
+            $validated = validator([
+                'score' => $scoreInput,
+                'feedback' => $feedbackInput,
+            ], [
+                'score' => ['required', 'numeric', 'min:0', 'max:'.$submission->assignment->max_score],
+                'feedback' => ['nullable', 'string', 'max:4000'],
+            ])->validate();
+
+            $finalScore = round((float) $validated['score'], 2);
+        }
+
+        DB::transaction(function () use ($submission, $validated, $submissionId, $criteria, $finalScore): void {
+            if ($criteria->isNotEmpty()) {
+                foreach ($criteria as $criterion) {
+                    $pts = round((float) $validated['c_'.$criterion->id], 2);
+                    $cmt = trim((string) ($validated['cm_'.$criterion->id] ?? ''));
+
+                    SubmissionRubricScore::query()->updateOrCreate(
+                        [
+                            'assignment_submission_id' => $submission->id,
+                            'rubric_criterion_id' => $criterion->id,
+                        ],
+                        [
+                            'points_awarded' => $pts,
+                            'comment' => $cmt !== '' ? $cmt : null,
+                        ],
+                    );
+
+                    $this->submissionRubricPoints[$submissionId][$criterion->id] = (string) $pts;
+                    $this->submissionRubricComments[$submissionId][$criterion->id] = $cmt;
+                }
+            }
+
             $submission->update([
-                'score' => round((float) $validated['score'], 2),
+                'score' => $finalScore,
                 'feedback' => $validated['feedback'] !== '' ? $validated['feedback'] : null,
                 'graded_by' => auth()->id(),
                 'graded_at' => now(),
@@ -472,6 +677,7 @@ new #[Title('Course Home')] class extends Component
             event(new \App\Events\AssignmentGraded($submission));
         }
 
+        unset($this->assignments);
         $this->successToast(__('Assignment submission graded successfully.'));
     }
 

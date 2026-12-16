@@ -91,6 +91,12 @@
                         </flux:sidebar.item>
                     </flux:sidebar.group>
                 @endif
+
+                <flux:sidebar.group :heading="__('Schedule')" class="grid gap-0.5">
+                    <flux:sidebar.item icon="calendar-days" :href="route('calendar.index')" :current="request()->routeIs('calendar.*')" wire:navigate>
+                        {{ __('Academic Calendar') }}
+                    </flux:sidebar.item>
+                </flux:sidebar.group>
             </flux:sidebar.nav>
 
             <flux:spacer />
@@ -109,7 +115,10 @@
 
             <flux:spacer />
 
-            <flux:dropdown position="top" align="end">
+            <div class="flex items-center gap-2">
+                <livewire:components.notification-drawer />
+
+                <flux:dropdown position="top" align="end">
                 <flux:profile
                     :initials="auth()->user()->initials()"
                     icon-trailing="chevron-down"
@@ -164,7 +173,21 @@
                     </form>
                 </flux:menu>
             </flux:dropdown>
+            </div>
         </flux:header>
+
+        <!-- Desktop Top Utility Bar with Real-Time Notification Drawer -->
+        <div class="hidden lg:flex items-center justify-end gap-3 border-b border-slate-200/70 bg-white/75 backdrop-blur-md px-8 py-2.5 dark:border-slate-800/70 dark:bg-obsidian/80 sticky top-0 z-30">
+            <a
+                href="{{ route('calendar.index') }}"
+                wire:navigate
+                class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200/80 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 transition hover:border-amber-400 hover:text-slate-900 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:text-white"
+            >
+                <flux:icon.calendar-days class="size-4 text-amber-500" />
+                <span>{{ __('Calendar') }}</span>
+            </a>
+            <livewire:components.notification-drawer />
+        </div>
 
         {{ $slot }}
 

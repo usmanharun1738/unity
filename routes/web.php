@@ -3,6 +3,7 @@
 use App\Enums\RoleName;
 use App\Http\Controllers\AssignmentSubmissionDownloadController;
 use App\Http\Controllers\CourseMaterialDownloadController;
+use App\Livewire\Pages\Calendar\Index;
 use App\Livewire\Pages\Students\Directory as StudentsDirectory;
 use App\Livewire\Pages\Students\MyClasses as MyClassStudents;
 use App\Livewire\Pages\Students\Show as ShowStudent;
@@ -78,6 +79,8 @@ Route::middleware(['auth', 'verified'])->group(function () {
 
     Route::livewire('classes/{course}/home', 'pages::courses.home')->name('courses.home');
     Route::livewire('classes/browse', 'pages::courses.browse')->name('courses.browse');
+    Route::livewire('calendar', Index::class)->name('calendar.index');
+    Route::livewire('calendar', \App\Livewire\Pages\Calendar\Index::class)->name('calendar.index');
     Route::livewire('quizzes', 'pages::quizzes.index')->name('quizzes.index');
     Route::get('classes/{course}/materials/{material}/download', CourseMaterialDownloadController::class)
         ->name('courses.materials.download');

@@ -59,22 +59,28 @@ class AcademicStorageService
      * Return a pre-signed temporary redirect when supported (e.g. Cloudflare R2),
      * or stream the file directly from local storage.
      */
-    public function downloadResponse(string $path, string $downloadFilename): RedirectResponse|StreamedResponse
+    public function downloadResponse(string $path, string $downloadFilename, bool $inline = false): RedirectResponse|StreamedResponse
     {
         $disk = $this->disk();
+        $dispositionType = $inline ? 'inline' : 'attachment';
+        $safeFilename = str_replace(['"', "\r", "\n"], '', $downloadFilename);
 
         if ($this->diskName() !== 'local' && $disk->providesTemporaryUrls()) {
-            $safeFilename = str_replace(['"', "\r", "\n"], '', $downloadFilename);
-
             $url = $disk->temporaryUrl(
                 $path,
                 now()->addMinutes(15),
                 [
-                    'ResponseContentDisposition' => 'attachment; filename="'.$safeFilename.'"',
+                    'ResponseContentDisposition' => $dispositionType.'; filename="'.$safeFilename.'"',
                 ],
             );
 
             return redirect()->away($url);
+        }
+
+        if ($inline) {
+            return $disk->response($path, $downloadFilename, [
+                'Content-Disposition' => 'inline; filename="'.$safeFilename.'"',
+            ]);
         }
 
         return $disk->download($path, $downloadFilename);
