@@ -16,6 +16,7 @@ use App\Models\Grade;
 use App\Models\QuizResponse;
 use App\Models\User;
 use App\Services\Grading\GradeCalculatorService;
+use App\Services\Storage\AcademicStorageService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Storage;
@@ -343,10 +344,10 @@ new #[Title('Course Home')] class extends Component
 
         $assessmentName = 'Assignment: '.$assignment->title;
 
+        $storage = app(AcademicStorageService::class);
+
         foreach ($assignment->submissions as $submission) {
-            if ($submission->file_path && Storage::disk('local')->exists($submission->file_path)) {
-                Storage::disk('local')->delete($submission->file_path);
-            }
+            $storage->deleteIfExists($submission->file_path);
         }
 
         $assignment->delete();
@@ -386,14 +387,14 @@ new #[Title('Course Home')] class extends Component
             ->where('user_id', auth()->id())
             ->first();
 
+        $storage = app(AcademicStorageService::class);
+
         $path = $this->submission_file->store(
             'assignment-submissions/'.$this->course->id.'/'.$assignment->id,
-            'local',
+            $storage->diskName(),
         );
 
-        if ($existingSubmission?->file_path && Storage::disk('local')->exists($existingSubmission->file_path)) {
-            Storage::disk('local')->delete($existingSubmission->file_path);
-        }
+        $storage->deleteIfExists($existingSubmission?->file_path);
 
         $submission = AssignmentSubmission::query()->updateOrCreate(
             [
@@ -644,13 +645,14 @@ new #[Title('Course Home')] class extends Component
             return;
         }
 
+        $storage = app(AcademicStorageService::class);
         $originalName = $this->syllabus_file->getClientOriginalName();
         $mimeType = $this->syllabus_file->getClientMimeType();
-        $path = $this->syllabus_file->store('course-materials/'.$this->course->id.'/syllabus', 'local');
+        $path = $this->syllabus_file->store('course-materials/'.$this->course->id.'/syllabus', $storage->diskName());
 
         $sizeBytes = 0;
         try {
-            $sizeBytes = Storage::disk('local')->size($path);
+            $sizeBytes = $storage->size($path);
         } catch (UnableToRetrieveMetadata $exception) {
             $sizeBytes = 0;
         }
@@ -697,13 +699,14 @@ new #[Title('Course Home')] class extends Component
             ->where('course_id', $this->course->id)
             ->findOrFail((int) $validated['material_module_id']);
 
+        $storage = app(AcademicStorageService::class);
         $originalName = $this->material_file->getClientOriginalName();
         $mimeType = $this->material_file->getClientMimeType();
-        $path = $this->material_file->store('course-materials/'.$this->course->id.'/modules/'.$module->id, 'local');
+        $path = $this->material_file->store('course-materials/'.$this->course->id.'/modules/'.$module->id, $storage->diskName());
 
         $sizeBytes = 0;
         try {
-            $sizeBytes = Storage::disk('local')->size($path);
+            $sizeBytes = $storage->size($path);
         } catch (UnableToRetrieveMetadata $exception) {
             $sizeBytes = 0;
         }
@@ -735,9 +738,7 @@ new #[Title('Course Home')] class extends Component
             ->where('course_id', $this->course->id)
             ->findOrFail($materialId);
 
-        if (Storage::disk('local')->exists($material->file_path)) {
-            Storage::disk('local')->delete($material->file_path);
-        }
+        app(AcademicStorageService::class)->deleteIfExists($material->file_path);
 
         $material->delete();
         $this->refreshCourse();
@@ -754,10 +755,10 @@ new #[Title('Course Home')] class extends Component
             ->with('materials')
             ->findOrFail($moduleId);
 
+        $storage = app(AcademicStorageService::class);
+
         foreach ($module->materials as $material) {
-            if (Storage::disk('local')->exists($material->file_path)) {
-                Storage::disk('local')->delete($material->file_path);
-            }
+            $storage->deleteIfExists($material->file_path);
         }
 
         $module->delete();

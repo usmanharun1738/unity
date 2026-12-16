@@ -4,13 +4,14 @@ namespace App\Http\Controllers;
 
 use App\Models\Course;
 use App\Models\CourseMaterial;
+use App\Services\Storage\AcademicStorageService;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Support\Facades\Gate;
-use Illuminate\Support\Facades\Storage;
-use Symfony\Component\HttpFoundation\BinaryFileResponse;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class CourseMaterialDownloadController extends Controller
 {
-    public function __invoke(Course $course, CourseMaterial $material): BinaryFileResponse
+    public function __invoke(Course $course, CourseMaterial $material, AcademicStorageService $storage): RedirectResponse|StreamedResponse
     {
         Gate::authorize('view', $course);
 
@@ -21,6 +22,10 @@ class CourseMaterialDownloadController extends Controller
         abort_if($material->course_id !== $course->id, 404);
         Gate::authorize('download', $material);
 
-        return response()->download(Storage::disk('local')->path($material->file_path), $material->original_name);
+        if (! $storage->exists($material->file_path)) {
+            abort(404, __('Course material file not found.'));
+        }
+
+        return $storage->downloadResponse($material->file_path, $material->original_name);
     }
 }

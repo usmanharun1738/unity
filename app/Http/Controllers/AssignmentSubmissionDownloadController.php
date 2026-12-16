@@ -4,14 +4,15 @@ namespace App\Http\Controllers;
 
 use App\Models\AssignmentSubmission;
 use App\Models\Course;
+use App\Services\Storage\AcademicStorageService;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
-use Illuminate\Support\Facades\Storage;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class AssignmentSubmissionDownloadController extends Controller
 {
-    public function __invoke(Request $request, Course $course, AssignmentSubmission $submission): StreamedResponse
+    public function __invoke(Request $request, Course $course, AssignmentSubmission $submission, AcademicStorageService $storage): RedirectResponse|StreamedResponse
     {
         Gate::authorize('view', $course);
 
@@ -23,7 +24,7 @@ class AssignmentSubmissionDownloadController extends Controller
 
         abort_unless($isAuthor || $canManage, 403);
 
-        if (! $submission->file_path || ! Storage::disk('local')->exists($submission->file_path)) {
+        if (! $storage->exists($submission->file_path)) {
             abort(404, __('Submission file not found on disk.'));
         }
 
@@ -32,7 +33,6 @@ class AssignmentSubmissionDownloadController extends Controller
         $assignmentTitle = str_replace(' ', '_', $submission->assignment->title);
         $downloadFilename = "{$studentName}_{$assignmentTitle}_submission.{$extension}";
 
-        return Storage::disk('local')->download($submission->file_path, $downloadFilename);
+        return $storage->downloadResponse($submission->file_path, $downloadFilename);
     }
 }
-
