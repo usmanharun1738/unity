@@ -5,10 +5,15 @@ namespace App\Actions\Courses;
 use App\Models\Course;
 use App\Models\Enrollment;
 use App\Models\User;
+use App\Services\Curriculum\PrerequisiteValidatorService;
 use Illuminate\Validation\ValidationException;
 
 class EnrollStudentInCourse
 {
+    public function __construct(
+        private readonly PrerequisiteValidatorService $prerequisiteValidator,
+    ) {}
+
     public function handle(User $user, Course $course, string $enrollmentKey): Enrollment
     {
         if (! $user->studentProfile()->exists()) {
@@ -34,6 +39,8 @@ class EnrollStudentInCourse
                 'code' => __('The enrollment key does not match this class.'),
             ]);
         }
+
+        $this->prerequisiteValidator->validateEnrollmentEligibility($user, $course);
 
         return Enrollment::query()->create([
             'user_id' => $user->id,

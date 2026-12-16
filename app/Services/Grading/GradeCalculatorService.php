@@ -2,7 +2,10 @@
 
 namespace App\Services\Grading;
 
+use App\Models\AssessmentLedger;
 use App\Models\Grade;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 
 class GradeCalculatorService
 {
@@ -19,10 +22,21 @@ class GradeCalculatorService
     public const float WEIGHT_EXAM = 0.30;
 
     /**
-     * Recalculate final grade and letter for a given Grade model.
+     * Recalculate final grade and letter for a given Grade model,
+     * persisting an immutable AssessmentLedger audit entry.
      */
-    public function recalculate(Grade $grade, bool $invalidateApproval = true): Grade
-    {
+    public function recalculate(
+        Grade $grade,
+        bool $invalidateApproval = true,
+        ?int $actorId = null,
+        ?string $reason = null,
+    ): Grade {
+        $wasRecentlyCreated = ! $grade->exists;
+        $previousScores = $wasRecentlyCreated ? null : $this->extractScoreSnapshot($grade, original: true);
+        $previousFinal = $wasRecentlyCreated ? null : $grade->getOriginal('final_grade');
+        $previousLetter = $wasRecentlyCreated ? null : $grade->getOriginal('grade_letter');
+        $wasApproved = (bool) $grade->getOriginal('is_approved_by_admin');
+
         $final = ((float) ($grade->ca_score ?? 0) * self::WEIGHT_CA)
             + ((float) ($grade->test_score ?? 0) * self::WEIGHT_TEST)
             + ((float) ($grade->quiz_score ?? 0) * self::WEIGHT_QUIZ)
@@ -39,9 +53,69 @@ class GradeCalculatorService
             $grade->approved_at = null;
         }
 
-        $grade->save();
+        return DB::transaction(function () use (
+            $grade,
+            $wasRecentlyCreated,
+            $previousScores,
+            $previousFinal,
+            $previousLetter,
+            $wasApproved,
+            $invalidateApproval,
+            $actorId,
+            $reason,
+        ): Grade {
+            $grade->save();
 
-        return $grade;
+            $action = match (true) {
+                $wasRecentlyCreated => 'created',
+                $invalidateApproval && $wasApproved => 'approval_invalidated',
+                default => 'score_updated',
+            };
+
+            AssessmentLedger::query()->create([
+                'grade_id' => $grade->id,
+                'user_id' => $grade->user_id,
+                'course_id' => $grade->course_id,
+                'actor_id' => $actorId ?? Auth::id(),
+                'action' => $action,
+                'previous_scores' => $previousScores,
+                'new_scores' => $this->extractScoreSnapshot($grade, original: false),
+                'previous_final_grade' => $previousFinal,
+                'new_final_grade' => $grade->final_grade,
+                'previous_grade_letter' => $previousLetter,
+                'new_grade_letter' => $grade->grade_letter,
+                'reason' => $reason,
+                'ip_address' => request()?->ip(),
+                'created_at' => now(),
+            ]);
+
+            return $grade;
+        });
+    }
+
+    /**
+     * Extract a normalized component score snapshot from a Grade model.
+     *
+     * @return array<string, float|null>
+     */
+    private function extractScoreSnapshot(Grade $grade, bool $original): array
+    {
+        $fields = [
+            'ca_score',
+            'test_score',
+            'quiz_score',
+            'assignment_score',
+            'project_score',
+            'exam_score',
+        ];
+
+        $snapshot = [];
+        foreach ($fields as $field) {
+            $value = $original ? $grade->getOriginal($field) : $grade->getAttribute($field);
+            $snapshot[$field] = $value !== null ? round((float) $value, 2) : null;
+        }
+
+        return $snapshot;
     }
 
     /**
