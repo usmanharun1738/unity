@@ -18,6 +18,8 @@ class Show extends Component
 
     public User $user;
 
+    public string $activeTab = 'grades';
+
     public bool $show_assessment_form = false;
 
     public ?int $selected_course_id = null;
@@ -57,20 +59,65 @@ class Show extends Component
     {
         return $this->user
             ->enrollments()
-            ->with('course')
-            ->where('status', 'active')
+            ->with(['course.department', 'course.facultyProfile.user'])
+            ->whereIn('status', ['active', 'enrolled'])
             ->get()
             ->pluck('course')
-            ->sortBy('title');
+            ->filter()
+            ->sortBy('title')
+            ->values();
     }
 
     #[Computed]
     public function studentGrades()
     {
         return Grade::where('user_id', $this->user->id)
-            ->with('course')
+            ->with('course.department')
             ->get()
             ->groupBy('course_id');
+    }
+
+    /**
+     * @return array{gpa: string, average: string, approvedCount: int, pendingCount: int, totalCredits: int, gradedCount: int}
+     */
+    #[Computed]
+    public function gradeStats(): array
+    {
+        $grades = $this->studentGrades->map->first()->filter();
+        $gradedCount = $grades->count();
+        $approvedCount = $grades->where('is_approved_by_admin', true)->count();
+        $pendingCount = $gradedCount - $approvedCount;
+
+        $average = $gradedCount > 0 ? round((float) $grades->avg('final_grade'), 2) : 0.0;
+
+        $gpaPoints = $grades->map(function (Grade $grade): float {
+            return match (strtoupper((string) $grade->grade_letter)) {
+                'A' => 4.0,
+                'B' => 3.0,
+                'C' => 2.0,
+                'D' => 1.0,
+                default => 0.0,
+            };
+        });
+        $gpa = $gradedCount > 0 ? round((float) $gpaPoints->avg(), 2) : 0.0;
+
+        $totalCredits = (int) $this->enrolledCourses->sum(fn ($course): int => (int) ($course->credits ?? 3));
+
+        return [
+            'gpa' => number_format($gpa, 2),
+            'average' => number_format($average, 2),
+            'approvedCount' => $approvedCount,
+            'pendingCount' => $pendingCount,
+            'totalCredits' => $totalCredits,
+            'gradedCount' => $gradedCount,
+        ];
+    }
+
+    public function setTab(string $tab): void
+    {
+        if (in_array($tab, ['overview', 'grades', 'attendance'], true)) {
+            $this->activeTab = $tab;
+        }
     }
 
     #[Computed]
