@@ -65,6 +65,25 @@ new #[Title('Quizzes')] class extends Component
     /** @var array<int, array<int, string|null>> */
     public array $theoryQuestionFeedbacks = [];
 
+    public string $active_tab = 'builder';
+
+    public string $builder_question_type = 'mcq';
+
+    public ?int $selected_question_id = null;
+
+    public bool $showCreateQuizModal = false;
+
+    /** @var array<int, bool> */
+    public array $flaggedQuestions = [];
+
+    public string $edit_quiz_max_score = '';
+
+    public string $edit_quiz_pass_score = '';
+
+    public string $edit_quiz_time_limit_minutes = '';
+
+    public bool $edit_quiz_show_results_immediately = true;
+
     public function mount(): void
     {
         Gate::authorize('viewAny', Quiz::class);
@@ -91,6 +110,7 @@ new #[Title('Quizzes')] class extends Component
 
                 if ($firstQuiz) {
                     $this->selected_quiz_id = (int) $firstQuiz->id;
+                    $this->syncEditQuizSettings($firstQuiz);
                 }
 
                 return;
@@ -109,6 +129,7 @@ new #[Title('Quizzes')] class extends Component
 
             if ($firstQuiz) {
                 $this->selected_quiz_id = (int) $firstQuiz->id;
+                $this->syncEditQuizSettings($firstQuiz);
             }
         }
     }
@@ -202,11 +223,48 @@ new #[Title('Quizzes')] class extends Component
     {
         $this->quizResponseScores = [];
         $this->selected_quiz_id = null;
+        $this->selected_question_id = null;
 
         $firstQuiz = $this->quizzes->first();
         if ($firstQuiz) {
             $this->selected_quiz_id = (int) $firstQuiz->id;
+            $this->syncEditQuizSettings($firstQuiz);
         }
+    }
+
+    public function updatedSelectedQuizId(): void
+    {
+        $this->selected_question_id = null;
+        $this->syncEditQuizSettings($this->selectedQuiz);
+    }
+
+    private function syncEditQuizSettings(?Quiz $quiz): void
+    {
+        if (! $quiz) {
+            $this->edit_quiz_max_score = '';
+            $this->edit_quiz_pass_score = '';
+            $this->edit_quiz_time_limit_minutes = '';
+            $this->edit_quiz_show_results_immediately = true;
+
+            return;
+        }
+
+        $this->edit_quiz_max_score = (string) $quiz->max_score;
+        $this->edit_quiz_pass_score = $quiz->pass_score !== null ? (string) $quiz->pass_score : '';
+        $this->edit_quiz_time_limit_minutes = $quiz->time_limit_minutes !== null ? (string) $quiz->time_limit_minutes : '';
+        $this->edit_quiz_show_results_immediately = (bool) $quiz->show_results_immediately;
+    }
+
+    #[Computed]
+    public function pendingGradingCount(): int
+    {
+        return $this->quizzes->sum(function (Quiz $quiz): int {
+            return $quiz->responses->filter(function (QuizResponse $response): bool {
+                $status = is_array($response->response_data) ? ($response->response_data['grading_status'] ?? null) : null;
+
+                return $status === 'pending_manual' || ($response->submitted_at !== null && $response->score === null);
+            })->count();
+        });
     }
 
     #[Computed]
@@ -239,6 +297,92 @@ new #[Title('Quizzes')] class extends Component
         return $this->selectedQuiz->questions;
     }
 
+    public function selectQuiz(int $quizId): void
+    {
+        $quiz = Quiz::query()
+            ->whereHas('course', fn ($query) => $query->whereIn('id', $this->availableCourses->pluck('id')->all()))
+            ->findOrFail($quizId);
+
+        Gate::authorize('update', $quiz);
+
+        $this->selected_quiz_id = $quiz->id;
+        $this->selected_question_id = null;
+        $this->syncEditQuizSettings($quiz);
+    }
+
+    public function selectQuestion(int $questionId): void
+    {
+        $this->selected_question_id = $questionId;
+    }
+
+    public function selectQuestionType(string $type): void
+    {
+        if (! in_array($type, ['mcq', 'multi', 'theory'], true)) {
+            return;
+        }
+
+        $this->builder_question_type = $type;
+        $this->question_allows_multiple = ($type === 'multi');
+
+        if ($type === 'mcq' && count($this->question_correct_options) > 1) {
+            $this->question_correct_options = [reset($this->question_correct_options)];
+        }
+    }
+
+    public function addOptionSlot(): void
+    {
+        if (count($this->question_options) < 8) {
+            $this->question_options[] = '';
+        }
+    }
+
+    public function removeOptionSlot(int $index): void
+    {
+        if (count($this->question_options) <= 2) {
+            return;
+        }
+
+        unset($this->question_options[$index]);
+        $this->question_options = array_values($this->question_options);
+
+        $this->question_correct_options = collect($this->question_correct_options)
+            ->map(fn ($value): int => (int) $value)
+            ->reject(fn (int $value): bool => $value === $index)
+            ->map(fn (int $value): int => $value > $index ? $value - 1 : $value)
+            ->values()
+            ->all();
+    }
+
+    public function saveQuizSettings(): void
+    {
+        if (! $this->selectedQuiz) {
+            abort(403);
+        }
+
+        Gate::authorize('update', $this->selectedQuiz);
+
+        $validated = $this->validate([
+            'edit_quiz_max_score' => ['required', 'numeric', 'min:1', 'max:999.99'],
+            'edit_quiz_pass_score' => ['nullable', 'numeric', 'min:0'],
+            'edit_quiz_time_limit_minutes' => ['nullable', 'integer', 'min:1', 'max:720'],
+            'edit_quiz_show_results_immediately' => ['required', 'boolean'],
+        ]);
+
+        $this->selectedQuiz->update([
+            'max_score' => $validated['edit_quiz_max_score'],
+            'pass_score' => $validated['edit_quiz_pass_score'] !== '' ? $validated['edit_quiz_pass_score'] : null,
+            'time_limit_minutes' => $validated['edit_quiz_time_limit_minutes'] !== '' ? (int) $validated['edit_quiz_time_limit_minutes'] : null,
+            'show_results_immediately' => (bool) $validated['edit_quiz_show_results_immediately'],
+        ]);
+
+        $this->successToast(__('Quiz settings updated.'));
+    }
+
+    public function toggleFlagQuestion(int $questionId): void
+    {
+        $this->flaggedQuestions[$questionId] = ! ($this->flaggedQuestions[$questionId] ?? false);
+    }
+
     public function openGradingPanel(int $quizId): void
     {
         $quiz = Quiz::query()
@@ -248,6 +392,8 @@ new #[Title('Quizzes')] class extends Component
         Gate::authorize('update', $quiz);
 
         $this->selected_quiz_id = $quiz->id;
+        $this->active_tab = 'grading';
+        $this->syncEditQuizSettings($quiz);
     }
 
     public function createQuiz(): void
@@ -286,6 +432,8 @@ new #[Title('Quizzes')] class extends Component
         $this->quiz_max_score = '100';
         $this->quiz_show_results_immediately = true;
         $this->selected_quiz_id = $quiz->id;
+        $this->showCreateQuizModal = false;
+        $this->syncEditQuizSettings($quiz);
 
         $this->successToast(__('Quiz created successfully.'));
     }
@@ -862,47 +1010,154 @@ new #[Title('Quizzes')] class extends Component
     }
 }; ?>
 
-<div class="mx-auto w-full max-w-6xl space-y-6 p-4 sm:p-6 lg:p-8">
+<div class="mx-auto w-full max-w-7xl space-y-6 p-4 sm:p-6 lg:p-8">
     <x-ui.toast :message="$toastMessage" :variant="$toastVariant" />
 
-    <div>
-        <div class="text-sm text-zinc-500">
-            <a href="{{ route('dashboard') }}" wire:navigate class="hover:text-zinc-700 hover:underline dark:hover:text-zinc-200">{{ __('Dashboard') }}</a>
-            <span class="mx-2">/</span>
-            <span>{{ __('Quizzes') }}</span>
+    @php
+        $hasActiveStudentAttempt = $this->selectedCourse
+            && ! $this->canManageSelectedCourse
+            && $this->quizzes->contains(function ($quiz) {
+                $resp = $this->myResponsesByQuiz->get($quiz->id);
+
+                return $resp && ! $resp->submitted_at && ! ($resp->expires_at && $resp->expires_at->isPast());
+            });
+    @endphp
+
+    @if (! $hasActiveStudentAttempt)
+        {{-- Breadcrumb & Module Header --}}
+        <div class="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+            <div>
+                <nav aria-label="{{ __('Breadcrumb') }}" class="flex items-center gap-2 text-xs font-medium text-slate-500 dark:text-slate-400">
+                    <a href="{{ route('dashboard') }}" wire:navigate class="transition hover:text-slate-900 dark:hover:text-slate-200">{{ __('Dashboard') }}</a>
+                    <flux:icon.chevron-right class="size-3.5 text-slate-400" />
+                    <span class="text-slate-900 dark:text-slate-100">{{ __('Quizzes') }}</span>
+                </nav>
+                <h1 class="mt-2 text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-50">
+                    {{ __('Quiz Module') }}
+                </h1>
+                <p class="mt-1 text-sm text-slate-500 dark:text-slate-400">
+                    @if ($this->canManageSelectedCourse)
+                        {{ __('Author assessments, manage question banks, and grade student submissions.') }}
+                    @else
+                        {{ __('View course assessments, launch timed quizzes, and track your grades.') }}
+                    @endif
+                </p>
+            </div>
+
+            @if ($this->selectedCourse && $this->canManageSelectedCourse)
+                <div class="flex items-center gap-3">
+                    <button
+                        type="button"
+                        wire:click="$set('showCreateQuizModal', true)"
+                        class="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-medium text-white shadow-sm transition hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-500/70 focus:ring-offset-2 dark:bg-amber-600 dark:text-slate-950 dark:hover:bg-amber-500"
+                    >
+                        <flux:icon.plus class="size-4" />
+                        <span>{{ __('Create New Quiz') }}</span>
+                    </button>
+                </div>
+            @endif
         </div>
-        <flux:heading size="xl" class="mt-2">{{ __('Quiz Module') }}</flux:heading>
-        <flux:subheading>{{ __('Instructor quiz list, grading panel, and student quiz view by course.') }}</flux:subheading>
-    </div>
 
-    <div class="rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-700 dark:bg-zinc-900">
-        <flux:select wire:model.live="course_id" :label="__('Course')" required>
-            <option value="">{{ __('Select course') }}</option>
-            @foreach ($this->availableCourses as $course)
-                <option value="{{ $course->id }}">{{ $course->title }} ({{ $course->code }})</option>
-            @endforeach
-        </flux:select>
+        {{-- Course Selector Strip --}}
+        <div class="rounded-xl border border-slate-200 bg-white p-4 shadow-xs dark:border-obsidian-border dark:bg-obsidian-surface">
+            <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                <div class="w-full sm:max-w-md">
+                    <flux:select wire:model.live="course_id" :label="__('Course')" required>
+                        <option value="">{{ __('Select course') }}</option>
+                        @foreach ($this->availableCourses as $course)
+                            <option value="{{ $course->id }}">{{ $course->title }} ({{ $course->code }})</option>
+                        @endforeach
+                    </flux:select>
+                </div>
 
-        @if (! $this->selectedCourse)
-            <p class="mt-4 text-sm text-zinc-500">{{ __('No accessible course selected.') }}</p>
-        @endif
-    </div>
+                @if ($this->selectedCourse)
+                    <div class="flex flex-wrap items-center gap-2.5 text-xs">
+                        <span class="font-mono-code inline-flex items-center rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 font-medium text-slate-700 dark:border-slate-700 dark:bg-obsidian-card dark:text-slate-300">
+                            {{ $this->selectedCourse->code }}
+                        </span>
+                        <span class="inline-flex items-center gap-1.5 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1 font-medium text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/40 dark:text-amber-300">
+                            <span class="tabular-nums font-semibold">{{ $this->quizzes->count() }}</span>
+                            {{ Str::plural(__('Quiz'), $this->quizzes->count()) }}
+                        </span>
+                        @if ($this->selectedCourse->department)
+                            <span class="text-slate-500 dark:text-slate-400">
+                                {{ $this->selectedCourse->department->name }}
+                            </span>
+                        @endif
+                    </div>
+                @endif
+            </div>
+
+            @if (! $this->selectedCourse)
+                <p class="mt-3 text-sm text-slate-500 dark:text-slate-400">{{ __('No accessible course selected.') }}</p>
+            @endif
+        </div>
+    @endif
 
     @if ($this->selectedCourse)
-        <div class="rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-700 dark:bg-zinc-900">
-            <h2 class="text-base font-semibold text-zinc-900 dark:text-zinc-100">{{ __('Course Overview') }}</h2>
-            <p class="mt-2 text-sm text-zinc-600 dark:text-zinc-300">{{ $this->selectedCourse->title }} · {{ $this->selectedCourse->code }}</p>
-        </div>
-
         @if ($this->canManageSelectedCourse)
-            @include('pages.quizzes.partials.create-quiz-modal')
+            <div x-data="{ activeTab: $wire.entangle('active_tab') }" class="space-y-6">
+                {{-- Segmented Tabs --}}
+                <div class="flex flex-col gap-3 border-b border-slate-200 pb-4 sm:flex-row sm:items-center sm:justify-between dark:border-obsidian-border">
+                    <div class="inline-flex w-fit rounded-lg border border-slate-200 bg-slate-100/80 p-1 dark:border-obsidian-border dark:bg-obsidian">
+                        <button
+                            type="button"
+                            @click="activeTab = 'builder'"
+                            :class="activeTab === 'builder'
+                                ? 'bg-white text-slate-900 shadow-xs dark:bg-obsidian-card dark:text-slate-50'
+                                : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'"
+                            class="inline-flex items-center gap-2 rounded-md px-3.5 py-1.5 text-sm font-medium transition"
+                        >
+                            <flux:icon.wrench-screwdriver class="size-4" />
+                            <span>{{ __('Quiz Builder') }}</span>
+                        </button>
 
-            @include('pages.quizzes.partials.question-builder')
+                        <button
+                            type="button"
+                            @click="activeTab = 'grading'"
+                            :class="activeTab === 'grading'
+                                ? 'bg-white text-slate-900 shadow-xs dark:bg-obsidian-card dark:text-slate-50'
+                                : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'"
+                            class="inline-flex items-center gap-2 rounded-md px-3.5 py-1.5 text-sm font-medium transition"
+                        >
+                            <flux:icon.clipboard-document-check class="size-4" />
+                            <span>{{ __('Grading & Submissions') }}</span>
+                            @if ($this->pendingGradingCount > 0)
+                                <span class="tabular-nums inline-flex items-center justify-center rounded-full bg-amber-500/15 px-2 py-0.5 text-xs font-semibold text-amber-700 dark:bg-amber-500/20 dark:text-amber-300">
+                                    {{ $this->pendingGradingCount }}
+                                </span>
+                            @endif
+                        </button>
+                    </div>
 
-            <div class="grid gap-4 lg:grid-cols-2">
-                @include('pages.quizzes.partials.quiz-list')
-                @include('pages.quizzes.partials.grading-panel')
+                    @if ($this->selectedQuiz)
+                        <div class="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                            <span>{{ __('Active Quiz:') }}</span>
+                            <span class="font-semibold text-slate-800 dark:text-slate-200">{{ $this->selectedQuiz->title }}</span>
+                        </div>
+                    @endif
+                </div>
+
+                {{-- Builder Workspace --}}
+                <div x-show="activeTab === 'builder'" class="grid gap-6 lg:grid-cols-12 lg:items-start">
+                    <div class="lg:col-span-4">
+                        @include('pages.quizzes.partials.quiz-list')
+                    </div>
+                    <div class="lg:col-span-8">
+                        @include('pages.quizzes.partials.question-builder')
+                    </div>
+                </div>
+
+                {{-- Grading Workspace --}}
+                <div x-show="activeTab === 'grading'" x-cloak>
+                    @include('pages.quizzes.partials.grading-panel')
+                </div>
             </div>
+
+            {{-- Create Quiz Modal --}}
+            <flux:modal wire:model="showCreateQuizModal" class="max-w-2xl">
+                @include('pages.quizzes.partials.create-quiz-modal')
+            </flux:modal>
         @else
             @include('pages.quizzes.partials.attempt-runner')
         @endif
